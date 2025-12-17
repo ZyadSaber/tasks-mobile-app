@@ -1,98 +1,284 @@
-import { Image } from 'expo-image';
-import { Platform, StyleSheet } from 'react-native';
+import useAuth from "@/components/auth-provider/hooks/useAuth";
+import { client, COMPLETIONS_COLLECTION_ID, database, DATABASE_ID, HABITS_COLLECTION_ID } from "@/lib/appwrite";
+import { MaterialCommunityIcons } from "@expo/vector-icons";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ScrollView, StyleSheet, View } from "react-native";
+import { ID, Query } from "react-native-appwrite";
+import { Swipeable } from "react-native-gesture-handler";
+import { Button, Surface, Text } from "react-native-paper";
 
-import { HelloWave } from '@/components/hello-wave';
-import ParallaxScrollView from '@/components/parallax-scroll-view';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { Link } from 'expo-router';
+export default function Index() {
+  const { signOut, user } = useAuth()
+  const [habits, setHabits] = useState<any[]>();
+  const [completedHapits, setCompletedHabits] = useState<string[]>()
 
-export default function HomeScreen() {
+  const swipeableRef = useRef<{ [key: string]: Swipeable | null }>({})
+
+  const fetchHabits = useCallback(async () => {
+    try {
+      const response = await database.listDocuments(
+        DATABASE_ID,
+        HABITS_COLLECTION_ID,
+        [Query.equal("user_id", user?.$id ?? "")]
+      )
+      setHabits(response.documents)
+    } catch (error) {
+      console.error(error)
+    }
+  }, [user])
+
+  const fetchCompletedHabits = useCallback(async () => {
+    try {
+      const today = new Date()
+      today.setHours(0, 0, 0, 0)
+      const response = await database.listDocuments(
+        DATABASE_ID,
+        COMPLETIONS_COLLECTION_ID,
+        [
+          Query.equal("user_id", user?.$id ?? ""),
+          Query.greaterThan("completed_at", today.toISOString())
+        ]
+      )
+      setCompletedHabits(response.documents.map((doc) => doc.habit_id))
+    } catch (error) {
+      console.error(error)
+    }
+  }, [user])
+
+  useEffect(() => {
+    if (user) {
+      const habitsChanel = `databases.${DATABASE_ID}.collections.${HABITS_COLLECTION_ID}.documents`
+      const habitsSubscription = client.subscribe(
+        habitsChanel,
+        (response: any) => {
+          if (response.events.includes("databases.*.collections.*.documents.*.create")) {
+            fetchHabits()
+          } else if (response.events.includes("databases.*.collections.*.documents.*.update")) {
+            fetchHabits()
+          } else if (response.events.includes("databases.*.collections.*.documents.*.delete")) {
+            fetchHabits()
+          }
+        }
+      )
+      const completionChanel = `databases.${DATABASE_ID}.collections.${COMPLETIONS_COLLECTION_ID}.documents`
+      const completionSubscription = client.subscribe(
+        completionChanel,
+        (response: any) => {
+          if (response.events.includes("databases.*.collections.*.documents.*.create")) {
+            fetchCompletedHabits()
+          }
+        }
+      )
+      fetchHabits()
+      fetchCompletedHabits()
+      return () => {
+        habitsSubscription()
+        completionSubscription()
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user])
+
+  const renderRightActions = () => (
+    <View style={styles.swipeActionRight}>
+      <MaterialCommunityIcons
+        name="check-circle-outline"
+        size={32}
+        color="#fff"
+      />
+    </View>
+  )
+
+  const renderLeftActions = () => (
+    <View style={styles.swipeActionLeft}>
+      <MaterialCommunityIcons
+        name="trash-can-outline"
+        size={32}
+        color="#fff"
+      />
+    </View>
+  )
+
+  const handleSwipeableOpen = useCallback((id: string) => async (direction: string) => {
+    if (!user) return
+    if (direction === "right" && !completedHapits?.includes(id)) {
+      const currentData = new Date().toISOString()
+      try {
+        await database.createDocument(
+          DATABASE_ID,
+          COMPLETIONS_COLLECTION_ID,
+          ID.unique(),
+          {
+            habit_id: id,
+            user_id: user?.$id ?? "",
+            completed_at: currentData
+          }
+        )
+        const habit = habits?.find((habit) => habit.$id === id)
+        if (!habit) return
+        await database.updateDocument(
+          DATABASE_ID,
+          HABITS_COLLECTION_ID,
+          id,
+          {
+            streak_count: habit.streak_count + 1,
+            last_completed: currentData
+          }
+        )
+        await fetchHabits()
+        // swipeableRef.current[id]?.close()
+      } catch (error) {
+        console.error(error)
+      }
+    } else if (direction === "left") {
+      try {
+        await database.deleteDocument(DATABASE_ID, HABITS_COLLECTION_ID, id)
+        await fetchHabits()
+        // swipeableRef.current[id]?.close()
+      } catch (error) {
+        console.error(error)
+      }
+    }
+    swipeableRef.current[id]?.close()
+  }, [completedHapits, fetchHabits, habits, user])
+
   return (
-    <ParallaxScrollView
-      headerBackgroundColor={{ light: '#A1CEDC', dark: '#1D3D47' }}
-      headerImage={
-        <Image
-          source={require('@/assets/images/partial-react-logo.png')}
-          style={styles.reactLogo}
-        />
-      }>
-      <ThemedView style={styles.titleContainer}>
-        <ThemedText type="title">Welcome!</ThemedText>
-        <HelloWave />
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 1: Try it</ThemedText>
-        <ThemedText>
-          Edit <ThemedText type="defaultSemiBold">app/(tabs)/index.tsx</ThemedText> to see changes.
-          Press{' '}
-          <ThemedText type="defaultSemiBold">
-            {Platform.select({
-              ios: 'cmd + d',
-              android: 'cmd + m',
-              web: 'F12',
-            })}
-          </ThemedText>{' '}
-          to open developer tools.
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <Link href="/modal">
-          <Link.Trigger>
-            <ThemedText type="subtitle">Step 2: Explore</ThemedText>
-          </Link.Trigger>
-          <Link.Preview />
-          <Link.Menu>
-            <Link.MenuAction title="Action" icon="cube" onPress={() => alert('Action pressed')} />
-            <Link.MenuAction
-              title="Share"
-              icon="square.and.arrow.up"
-              onPress={() => alert('Share pressed')}
-            />
-            <Link.Menu title="More" icon="ellipsis">
-              <Link.MenuAction
-                title="Delete"
-                icon="trash"
-                destructive
-                onPress={() => alert('Delete pressed')}
-              />
-            </Link.Menu>
-          </Link.Menu>
-        </Link>
-
-        <ThemedText>
-          {`Tap the Explore tab to learn more about what's included in this starter app.`}
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 3: Get a fresh start</ThemedText>
-        <ThemedText>
-          {`When you're ready, run `}
-          <ThemedText type="defaultSemiBold">npm run reset-project</ThemedText> to get a fresh{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> directory. This will move the current{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> to{' '}
-          <ThemedText type="defaultSemiBold">app-example</ThemedText>.
-        </ThemedText>
-      </ThemedView>
-    </ParallaxScrollView>
+    <View style={styles.container}>
+      <View style={styles.header}>
+        <Text variant="headlineSmall" style={styles.title}>Today&apos;s Habit</Text>
+        <Button onPress={signOut} icon="logout">Sign Out</Button>
+      </View>
+      <ScrollView showsVerticalScrollIndicator={false}>
+        {habits?.length === 0 ?
+          <View style={styles.emptyState}>
+            <Text style={styles.emptyStateText}>No Habits yet. Add your first Habit!</Text>
+          </View> :
+          habits?.map(({ title, description, streak_count, frequency, $id }, index) => (
+            <Swipeable
+              ref={(ref) => swipeableRef.current[$id] = ref}
+              key={index}
+              overshootLeft={false}
+              overshootRight={false}
+              renderLeftActions={renderLeftActions}
+              renderRightActions={renderRightActions}
+              onSwipeableOpen={handleSwipeableOpen($id)}
+            >
+              <Surface style={styles.card} elevation={0}>
+                <View style={styles.cardContent}>
+                  <Text style={styles.cardTitle}>{title}</Text>
+                  <Text style={styles.cardDescription}>{description}</Text>
+                  <View style={styles.cardFooter}>
+                    <View style={styles.streakBadge}>
+                      <MaterialCommunityIcons name="fire" size={18} color="#ff9800" />
+                      <Text style={styles.streakText}>{streak_count} days streak</Text>
+                    </View>
+                    <View style={styles.frequencyBadge}>
+                      <Text style={styles.frequencyText}>{frequency}</Text>
+                    </View>
+                  </View>
+                </View>
+              </Surface>
+            </Swipeable>
+          ))}
+      </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  titleContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+  container: {
+    flex: 1,
+    padding: 16,
+    backgroundColor: "#f5f5f5f5"
   },
-  stepContainer: {
-    gap: 8,
-    marginBottom: 8,
+  header: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignContent: "center",
+    marginBottom: 24
   },
-  reactLogo: {
-    height: 178,
-    width: 290,
-    bottom: 0,
-    left: 0,
-    position: 'absolute',
+  title: {
+    fontWeight: "bold"
   },
-});
+  card: {
+    marginBottom: 18,
+    borderRadius: 18,
+    backgroundColor: "#e9d7f3",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowRadius: 8,
+    elevation: 4
+  },
+  cardContent: {
+    padding: 20
+  },
+  cardTitle: {
+    fontSize: 20,
+    fontWeight: "bold",
+    marginBottom: 4,
+    color: "#22223b"
+  },
+  cardDescription: {
+    fontSize: 15,
+    marginBottom: 16,
+    color: "#6c6c80"
+  },
+  cardFooter: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center"
+  },
+  streakBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#fff3e0",
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 4
+  },
+  streakText: {
+    marginLeft: 6,
+    color: "#ff9800",
+    fontSize: 14,
+    fontWeight: "bold"
+  },
+  frequencyBadge: {
+    backgroundColor: "#ede7f6",
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 4
+  },
+  frequencyText: {
+    color: "#7c4dff",
+    fontWeight: "bold",
+    fontSize: 14,
+  },
+  emptyState: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center"
+  },
+  emptyStateText: {
+    color: "#666666"
+  },
+  swipeActionRight: {
+    alignItems: "flex-end",
+    justifyContent: "center",
+    backgroundColor: "#4caf50",
+    flex: 1,
+    borderRadius: 18,
+    marginBottom: 18,
+    marginTop: 2,
+    paddingRight: 16
+  },
+  swipeActionLeft: {
+    alignItems: "flex-start",
+    justifyContent: "center",
+    backgroundColor: "#e53935",
+    flex: 1,
+    borderRadius: 18,
+    marginBottom: 18,
+    marginTop: 2,
+    paddingLeft: 16
+  }
+})
